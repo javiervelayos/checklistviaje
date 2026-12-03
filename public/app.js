@@ -117,6 +117,15 @@
     try { localStorage.setItem(LS_PREFS, JSON.stringify(prefs)); } catch {}
   }
 
+  // Orden de las escapadas: las que tienen posición (reordenadas a mano) por su posición;
+  // las nuevas sin posición van delante, de la más reciente a la más antigua.
+  function tripOrder(x, y) {
+    const px = typeof x.pos === "number", py = typeof y.pos === "number";
+    if (px && py && x.pos !== y.pos) return x.pos - y.pos;
+    if (px !== py) return px ? 1 : -1;
+    return (y.createdAt || 0) - (x.createdAt || 0);
+  }
+
   // Misma lógica que en el servidor: por cada escapada gana la versión más reciente.
   function mergeStates(a, b) {
     const deleted = {};
@@ -134,7 +143,7 @@
     }
     const trips = [...byId.values()]
       .filter((t) => !(deleted[t.id] >= (t.updatedAt || 0)))
-      .sort((x, y) => (y.createdAt || 0) - (x.createdAt || 0));
+      .sort(tripOrder);
     const sortedDeleted = Object.fromEntries(Object.entries(deleted).sort(([x], [y]) => (x < y ? -1 : 1)));
     return { trips, deleted: sortedDeleted };
   }
@@ -344,6 +353,7 @@
       return `
         <div class="trip-card ${s.total && s.done === s.total ? "done-all" : ""}" role="link" tabindex="0" data-act="open-trip" data-id="${t.id}">
           <button class="icon-btn menu-btn" data-act="trip-menu" data-id="${t.id}" aria-label="Opciones">${I.dots}</button>
+          ${trips.length > 1 ? `<span class="handle t-handle" aria-label="Arrastrar para reordenar">${I.grip}</span>` : ""}
           <div class="t-emoji">${esc(t.emoji || "🧳")}</div>
           <div>
             <div class="t-name">${esc(t.name)}</div>
@@ -378,6 +388,7 @@
             <p style="margin-top:20px"><button class="btn primary" data-act="new-trip">${I.plus} Nueva escapada</button></p>
           </div>`}
       </main>`;
+    $$(".t-handle", app).forEach((h) => h.addEventListener("pointerdown", (e) => startDrag(e, h, null)));
   }
 
   function renderTrip(trip) {
@@ -461,14 +472,15 @@
     if (e.pointerType === "mouse" && e.button !== 0) return;
     e.preventDefault();
     if (handle.hasPointerCapture && handle.hasPointerCapture(e.pointerId)) handle.releasePointerCapture(e.pointerId);
+    const isTrip = handle.classList.contains("t-handle");
     const isGroup = handle.classList.contains("g-handle");
-    const el = handle.closest(isGroup ? ".group" : ".item");
-    const groupsEl = $("#groups");
+    const el = handle.closest(isTrip ? ".trip-card" : isGroup ? ".group" : ".item");
+    const groupsEl = isTrip ? $(".trips") : $("#groups");
     let x = e.clientX, y = e.clientY, started = false, clone, offX = 0, offY = 0, raf = 0;
 
     const begin = () => {
       started = true;
-      document.body.classList.add("dragging", isGroup ? "dragging-groups" : "dragging-items");
+      document.body.classList.add("dragging", isTrip ? "dragging-trips" : isGroup ? "dragging-groups" : "dragging-items");
       let r = el.getBoundingClientRect();
       offX = x - r.left;
       offY = y - r.top;
@@ -492,6 +504,14 @@
     const paint = () => { clone.style.transform = `translate(${x - offX}px, ${y - offY}px) rotate(.8deg)`; };
 
     const reposition = () => {
+      if (isTrip) {
+        const under = document.elementFromPoint(x, y);
+        const card = under && under.closest(".trip-card");
+        if (!card || card === el || card.classList.contains("new") || !groupsEl.contains(card)) return;
+        const cards = [...groupsEl.children];
+        if (cards.indexOf(el) < cards.indexOf(card)) card.after(el); else card.before(el);
+        return;
+      }
       const gr = groupsEl.getBoundingClientRect();
       if (isGroup) {
         const others = $$(":scope > .group", groupsEl).filter((g) => g !== el);
@@ -541,12 +561,29 @@
       cancelAnimationFrame(raf);
       clone.remove();
       el.classList.remove("is-ghost");
-      document.body.classList.remove("dragging", "dragging-groups", "dragging-items");
-      orderFromDom(trip);
+      document.body.classList.remove("dragging", "dragging-groups", "dragging-items", "dragging-trips");
+      // Evita que soltar la tarjeta la abra
+      const block = (ce) => { ce.stopPropagation(); ce.preventDefault(); };
+      window.addEventListener("click", block, { capture: true, once: true });
+      setTimeout(() => window.removeEventListener("click", block, { capture: true }), 50);
+      if (isTrip) orderTripsFromDom(); else orderFromDom(trip);
     };
     window.addEventListener("pointermove", onMove, { passive: false });
     window.addEventListener("pointerup", onUp);
     window.addEventListener("pointercancel", onUp);
+  }
+
+  function orderTripsFromDom() {
+    const ids = $$(".trips > .trip-card[data-id]").map((c) => c.dataset.id);
+    if (ids.length !== state.trips.length) { render(); return; }
+    let changed = false;
+    ids.forEach((id, i) => {
+      const t = findTrip(id);
+      if (!t) return;
+      if (t.pos !== i) { t.pos = i; changed = true; commit(t, { render: false }); }
+    });
+    state.trips.sort(tripOrder);
+    if (changed) { saveLocal(); render(); } else render();
   }
 
   function orderFromDom(trip) {
@@ -1222,6 +1259,7 @@
   }
 
   app.addEventListener("click", (e) => {
+    if (e.target.closest(".t-handle")) return;
     const el = e.target.closest("[data-act]");
     if (!el) return;
     const act = el.dataset.act;

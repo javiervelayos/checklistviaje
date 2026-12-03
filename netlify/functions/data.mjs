@@ -49,7 +49,13 @@ export function mergeStates(a, b) {
   }
   const trips = [...byId.values()]
     .filter((t) => !(deleted[t.id] >= (t.updatedAt || 0)))
-    .sort((x, y) => (y.createdAt || 0) - (x.createdAt || 0));
+    .sort((x, y) => {
+      // Igual que en la app: posición manual si la hay; las nuevas sin posición, delante y por fecha.
+      const px = typeof x.pos === "number", py = typeof y.pos === "number";
+      if (px && py && x.pos !== y.pos) return x.pos - y.pos;
+      if (px !== py) return px ? 1 : -1;
+      return (y.createdAt || 0) - (x.createdAt || 0);
+    });
   const sortedDeleted = Object.fromEntries(Object.entries(deleted).sort(([x], [y]) => (x < y ? -1 : 1)));
   return { trips, deleted: sortedDeleted };
 }
